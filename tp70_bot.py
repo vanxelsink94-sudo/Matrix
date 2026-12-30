@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+Trend Pullback 70 + Volume — бот уведомлений в Telegram.
+Поддерживает несколько инструментов и таймфреймов (15m / 30m / 1h / 4h / 1d).
+
+Логика 1:1 с индикатором Pine:
+  тренд: close > EMA200 и EMA200 > EMA200[slope_bars]
+  вход:  RSI(14) пересекает уровень 40 снизу вверх
+  объём: объём сигнальной свечи > объёма предыдущей (опц. + выше SMA20)
+  SL = close - 2*ATR, TP = close + 1*ATR
+
+Источники данных:
+  kraken — крипта (нативные 4H-свечи, без задержек): BTC-USD, ETH-USD, SOL-USD ...
+  yahoo  — акции, фьючерсы, форекс, крипта: AAPL, ES=F, EURUSD=X, BTC-USD ...
+
+Запуск:
+  python3 tp70_bot.py --dry-run                 # проверка без отправки
+  python3 tp70_bot.py --tf 1h,4h                # два таймфрейма за один прогон
+  TELEGRAM_TOKEN=... TELEGRAM_CHAT_ID=... python3 tp70_bot.py
+Конфиг (список монет и таймфреймов) — в config.json рядом со скриптом.
+"""
+import argparse, json, os, sys, urllib.request, urllib.parse
+import numpy as np
+import pandas as pd
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, "state.json")
+CONFIG = os.path.join(HERE, "config.json")
+
+KRAKEN_IV = {"15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
+YAHOO_IV = {"15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}
+TF_HOURS = {"15m": 0.25, "30m": 0.5, "1h": 1, "4h": 4, "1d": 24}
+
+KRAKEN_ALIAS = {"BTC": "XBT", "DOGE": "XDG"}
+DEFAULT_COINS = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "ADA-USD", "DOGE-USD"]
+
+# --------------------------------- данные ---------------------------------
+def kraken_pair(symbol):
+    base, _, quote = symbol.replace("/", "-").upper().partition("-")
+    base = KRAKEN_ALIAS.get(base, base)
+    return base + quote
+
+
+def fetch_kraken(symbol, tf):
+    pair = kraken_pair(symbol)
+    url = f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval={KRAKEN_IV[tf]}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        js = json.loads(r.read())
+    if js.get("error"):
+        raise RuntimeError(f"kraken {pair}: {js['error']}")
+    key = [k for k in js["result"] if k != "last"][0]
+    rows = js["result"][key]
+    df = pd.DataFrame([r[:7] for r in rows],
+                      columns=["ts", "open", "high", "low", "close", "vwap", "volume"])
+    df["dt"] = pd.to_datetime(df["ts"], unit="s", utc=True)
+    df = df.set_index("dt").sort_index()
+    for c in ["open", "high", "low", "close", "volume"]:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df[["open", "high", "low", "close", "volume"]]
+
+
+def fetch_yahoo(symbol, tf):
+    rng = {"15m": "30d", "30m": "60d", "1h": "90d", "4h": "90d", "1d": "2y"}[tf]
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}"
+           f"?interval={YAHOO_IV[tf]}&range={rng}&includePrePost=false")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        js = json.loads(r.read())
+    res = js["chart"]["result"][0]
+    q = res["indicators"]["quote"][0]
+    df = pd.DataFrame({"ts": res["timestamp"], "open": q["open"], "high": q["high"],
+                       "low": q["low"], "close": q["close"], "volume": q.get("volume")})
+    df["dt"] = pd.to_datetime(df["ts"], unit="s", utc=True)
+    df = df.dropna(subset=["close"]).set_index("dt").sort_index()
+    df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
+    df = df[["open", "high", "low", "close", "volume"]]
+    if tf == "4h":                        # Yahoo не умеет 4H — собираем из 1H
+        df = df.resample("4h", origin="epoch", label="left", closed="left").agg(
+            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    return df
+
+
+def fetch(symbol, tf, source="auto"):
+    src = source
+    if source == "auto":
+        src = "kraken" if symbol.upper().endswith("-USD") else "yahoo"
+    df = fetch_kraken(symbol, tf) if src == "kraken" else fetch_yahoo(symbol, tf)
+    # отбрасываем незакрытую свечу
+    now = pd.Timestamp.now(tz="UTC")
+    df = df[df.index + pd.Timedelta(hours=TF_HOURS[tf]) <= now]
+    return df, src
+
+# -------------------------------- индикаторы --------------------------------
+def ema(s, n):
+    return s.ewm(span=n, adjust=False).mean()
+
+
+def rma(s, n):
+    return s.ewm(alpha=1.0 / n, adjust=False).mean()
+
+
+def rsi(close, n=14):
+    d = close.diff()
+    up = rma(d.clip(lower=0), n)
+    dn = rma((-d).clip(lower=0), n)
+    return (100 - 100 / (1 + up / dn.replace(0, np.nan))).fillna(50)
+
+
+def atr(df, n=14):
+    pc = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(),
+                    (df["low"] - pc).abs()], axis=1).max(axis=1)
+    return rma(tr.fillna(df["high"] - df["low"]), n)
+
+
+def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False, vol_len=20):
+    if len(df) < max(trend_len, slope_bars) + 10:
+        return None
+    d = df.copy()
+    d["ema"] = ema(d["close"], trend_len)
+    d["rsi"] = rsi(d["close"], 14)
+    d["atr"] = atr(d, 14)
+    d["vsma"] = d["volume"].rolling(vol_len).mean()
+
+    i = len(d) - 1
+    c, e, a = d["close"].iloc[i], d["ema"].iloc[i], d["atr"].iloc[i]
+    trend = c > e and e > d["ema"].iloc[i - slope_bars]
+    cross = d["rsi"].iloc[i] > rsi_level and d["rsi"].iloc[i - 1] <= rsi_level
+    v, vp, vs = d["volume"].iloc[i], d["volume"].iloc[i - 1], d["vsma"].iloc[i]
+    vol_ok = (v > vp) or v == 0 or np.isnan(v) or np.isnan(vp)
+    if use_vol_sma:
+        vol_ok = vol_ok and ((v > vs) or np.isnan(v) or np.isnan(vs))
+
+    info = dict(bar_time=d.index[i], close=float(c), rsi=float(d["rsi"].iloc[i]),
+                atr=float(a) if not np.isnan(a) else None,
+                vol_ratio=float(v / vs) if vs and not np.isnan(vs) and vs > 0 else None,
+                trend=bool(trend), cross=bool(cross), vol_ok=bool(vol_ok))
+    info["signal"] = bool(trend and cross and vol_ok and a and a > 0)
+    if info["signal"]:
+        info["entry"], info["sl"], info["tp"] = float(c), float(c - 2 * a), float(c + a)
+    return info
+
+
+def fmt(x):
+    if x is None:
+        return "-"
+    ax = abs(x)
+    dec = 6 if ax < 0.01 else 4 if ax < 1 else 2 if ax < 1000 else 0
+    return f"{x:,.{dec}f}"
+
+
+def make_message(sym, tf, info):
+    return "\n".join([
+        f"PULLBACK BUY {sym} {tf.upper()}",
+        "Вход: " + fmt(info["entry"]),
+        "SL: " + fmt(info["sl"]) + "  (-2 ATR)",
+        "TP: " + fmt(info["tp"]) + "  (+1 ATR)",
+        "RSI: " + f"{info['rsi']:.1f}" + "  (пересёк 40 снизу вверх)",
+        "ATR: " + fmt(info["atr"]),
+        "Свеча: " + pd.Timestamp(info["bar_time"]).strftime("%d.%m %H:%M") + " UTC",
+    ] + (["Объём: x" + f"{info['vol_ratio']:.2f}" + " от средней"] if info["vol_ratio"] else []))
+
+
+def send_telegram(token, chat_id, text):
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    data = urllib.parse.urlencode({"chat_id": chat_id, "text": text,
+                                   "disable_web_page_preview": "true"}).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=20) as r:
+        return json.loads(r.read()).get("ok", False)
+
+# ---------------------------------- main ----------------------------------
+def load_config(path):
+    if os.path.exists(path):
+        try:
+            return json.load(open(path, encoding="utf-8"))
+        except Exception as e:
+            print(f"config.json не прочитан ({e}) — беру значения по умолчанию")
+    return {}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=CONFIG)
+    ap.add_argument("--symbols", default=None, help="через запятую, перебивает config")
+    ap.add_argument("--tf", default=None, help="15m,30m,1h,4h,1d (можно несколько через запятую)")
+    ap.add_argument("--source", default=None, choices=["auto", "kraken", "yahoo"])
+    ap.add_argument("--rsi-level", type=float, default=None)
+    ap.add_argument("--vol-sma", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--history", type=int, default=0)
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    symbols = [s.strip() for s in (args.symbols or ",".join(cfg.get("coins", DEFAULT_COINS))).split(",") if s.strip()]
+    tfs = [t.strip().lower() for t in (args.tf or ",".join(cfg.get("timeframes", ["1h"]))).split(",") if t.strip()]
+    source = args.source or cfg.get("source", "auto")
+    rsi_level = args.rsi_level if args.rsi_level is not None else float(cfg.get("rsi_level", 40))
+    use_vol_sma = args.vol_sma or bool(cfg.get("use_vol_sma", False))
+
+    token = os.environ.get("TELEGRAM_TOKEN", "")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+    if not args.dry_run and not (token and chat_id):
+        print("Нужны TELEGRAM_TOKEN и TELEGRAM_CHAT_ID (или запусти с --dry-run)")
+        sys.exit(1)
+
+    for t in tfs:
+        if t not in TF_HOURS:
+            print(f"неизвестный таймфрейм {t}, доступны: {', '.join(TF_HOURS)}")
+            sys.exit(1)
+
+    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    fired = checked = 0
+    errors = []
+
+    for tf in tfs:
+        print(f"\n===== {tf.upper()} =====")
+        for sym in symbols:
+            try:
+                df, used = fetch(sym, tf, source)
+                info = check(df, rsi_level=rsi_level, use_vol_sma=use_vol_sma)
+                if info is None:
+                    print(f"{sym:10s} мало данных ({used})")
+                    continue
+                checked += 1
+
+                if args.history:
+                    d = df.copy()
+                    d["ema"] = ema(d["close"], 200); d["rsi"] = rsi(d["close"], 14); d["atr"] = atr(d, 14)
+                    hits = 0
+                    for j in range(max(6, len(d) - args.history), len(d)):
+                        tr = d["close"].iloc[j] > d["ema"].iloc[j] and d["ema"].iloc[j] > d["ema"].iloc[j - 5]
+                        cr = d["rsi"].iloc[j] > rsi_level and d["rsi"].iloc[j - 1] <= rsi_level
+                        vo = d["volume"].iloc[j] > d["volume"].iloc[j - 1]
+                        if tr and cr and vo:
+                            hits += 1
+                            print(f"  {sym:10s} {d.index[j]:%d.%m %H:%M}  close={fmt(d['close'].iloc[j])} "
+                                  f"rsi={d['rsi'].iloc[j]:.1f}")
+                    if not hits:
+                        print(f"  {sym:10s} сигналов за {args.history} баров нет")
+                    continue
+
+                key = f"{sym}|{tf}|{info['bar_time']}"
+                if info["signal"]:
+                    if state.get(sym) == key:
+                        print(f"{sym:10s} {tf}: сигнал уже отправлен")
+                        continue
+                    msg = make_message(sym, tf, info)
+                    print("=" * 55); print(msg)
+                    if args.dry_run:
+                        fired += 1
+                    elif send_telegram(token, chat_id, msg):
+                        state[sym] = key
+                        fired += 1
+                        print("-> отправлено в Telegram")
+                    else:
+                        errors.append(f"{sym}/{tf}: telegram error")
+                else:
+                    why = []
+                    if not info["trend"]:
+                        why.append("нет тренда")
+                    if not info["cross"]:
+                        why.append("RSI не пересёк 40")
+                    if not info["vol_ok"]:
+                        why.append("объём не растёт")
+                    print(f"{sym:10s} нет сигнала ({', '.join(why)})  "
+                          f"close={fmt(info['close'])} rsi={info['rsi']:.1f}  [{used}]")
+            except Exception as e:
+                errors.append(f"{sym}/{tf}: {e!r}")
+                print(f"{sym:10s} ошибка: {e!r}")
+
+    if not args.dry_run:
+        json.dump(state, open(STATE, "w"))
+    print("-" * 55)
+    print(f"таймфреймов: {len(tfs)} | проверок: {checked} | сигналов: {fired} | ошибок: {len(errors)}")
+    for e in errors:
+        print("  !", e)
+
+
+if __name__ == "__main__":
+    main()
