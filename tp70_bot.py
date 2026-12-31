@@ -17,7 +17,20 @@ Trend Pullback 70 + Volume — бот уведомлений в Telegram.
   python3 tp70_bot.py --dry-run                 # проверка без отправки
   python3 tp70_bot.py --tf 1h,4h                # два таймфрейма за один прогон
   TELEGRAM_TOKEN=... TELEGRAM_CHAT_ID=... python3 tp70_bot.py
-Конфиг (список монет и таймфреймов) — в config.json рядом со скриптом.
+Конфиг — config.json рядом со скриптом. Таймфрейм можно задать общий
+или свой для каждой монеты:
+
+  {
+    "source": "auto",
+    "rsi_level": 40,
+    "timeframes": ["1h", "4h"],                  // общий список по умолчанию
+    "coins": [
+      {"symbol": "BTC-USD", "timeframes": ["1h", "4h"]},
+      {"symbol": "ETH-USD", "timeframes": ["15m"]},
+      "SOL-USD",                                  // строка = общий timeframes
+      "XRP-USD:15m,1h"                            // короткая запись
+    ]
+  }
 """
 import argparse, json, os, sys, urllib.request, urllib.parse
 import numpy as np
@@ -179,21 +192,75 @@ def load_config(path):
     return {}
 
 
+def build_plan(cfg, args):
+    """Возвращает (plan, order): plan = [(tf, [symbols]), ...], order = список монет.
+
+    Понимает три формата coins:
+      "BTC-USD"                              — монета с общими timeframes
+      "XRP-USD:15m,1h"                       — короткая запись
+      {"symbol": "ETH-USD", "timeframes": ["15m"]}
+    """
+    default_tfs = [t.strip().lower() for t in
+                   (args.tf or ",".join(cfg.get("timeframes", ["1h"]))).split(",") if t.strip()]
+    raw = cfg.get("coins", DEFAULT_COINS)
+    if args.symbols:
+        raw = args.symbols
+    if isinstance(raw, str):
+        raw = [x for x in raw.split(",") if x.strip()]
+
+    per, order = {}, []
+    for item in raw:
+        tfs = None
+        if isinstance(item, dict):
+            sym = str(item.get("symbol") or item.get("coin") or item.get("name") or "").strip().upper()
+            tfv = item.get("timeframes") or item.get("tf")
+            if tfv is not None:
+                seq = [tfv] if isinstance(tfv, str) else list(tfv)
+                tfs = [str(t).strip().lower() for t in seq if str(t).strip()]
+        else:
+            sym = str(item).strip().upper()
+            if ":" in sym:
+                sym, _, tail = sym.partition(":")
+                tfs = [t.strip().lower() for t in tail.split(",") if t.strip()]
+        sym = sym.strip()
+        if not sym:
+            continue
+        if tfs is None:
+            tfs = list(default_tfs)
+        if sym not in per:
+            per[sym] = []
+            order.append(sym)
+        for t in tfs:
+            if t not in per[sym]:
+                per[sym].append(t)
+
+    plan, first = [], {}
+    for sym in order:
+        for t in per[sym]:
+            if t not in first:
+                first[t] = len(plan)
+                plan.append((t, []))
+            plan[first[t]][1].append(sym)
+    return plan, order
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=CONFIG)
     ap.add_argument("--symbols", default=None, help="через запятую, перебивает config")
-    ap.add_argument("--tf", default=None, help="15m,30m,1h,4h,1d (можно несколько через запятую)")
+    ap.add_argument("--tf", default=None, help="таймфреймы по умолчанию: 15m,30m,1h,4h,1d (у монеты в config.json может быть свой)")
     ap.add_argument("--source", default=None, choices=["auto", "kraken", "yahoo"])
     ap.add_argument("--rsi-level", type=float, default=None)
     ap.add_argument("--vol-sma", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--history", type=int, default=0)
+    ap.add_argument("--send-test", action="store_true",
+                    help="отправить тестовое сообщение в Telegram и выйти")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    symbols = [s.strip() for s in (args.symbols or ",".join(cfg.get("coins", DEFAULT_COINS))).split(",") if s.strip()]
-    tfs = [t.strip().lower() for t in (args.tf or ",".join(cfg.get("timeframes", ["1h"]))).split(",") if t.strip()]
+    plan, symbols = build_plan(cfg, args)
+    tfs = [tf for tf, _ in plan]
     source = args.source or cfg.get("source", "auto")
     rsi_level = args.rsi_level if args.rsi_level is not None else float(cfg.get("rsi_level", 40))
     use_vol_sma = args.vol_sma or bool(cfg.get("use_vol_sma", False))
@@ -209,13 +276,23 @@ def main():
             print(f"неизвестный таймфрейм {t}, доступны: {', '.join(TF_HOURS)}")
             sys.exit(1)
 
+    if args.send_test:
+        if not (token and chat_id):
+            print("Нужны TELEGRAM_TOKEN и TELEGRAM_CHAT_ID")
+            sys.exit(1)
+        ok = send_telegram(token, chat_id,
+                           "ТЕСТ: связка GitHub Actions -> Telegram работает. "
+                           "Сигнал придёт, когда совпадут условия индикатора.")
+        print("тестовое сообщение отправлено:", ok)
+        return
+
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     fired = checked = 0
     errors = []
 
-    for tf in tfs:
+    for tf, syms in plan:
         print(f"\n===== {tf.upper()} =====")
-        for sym in symbols:
+        for sym in syms:
             try:
                 df, used = fetch(sym, tf, source)
                 info = check(df, rsi_level=rsi_level, use_vol_sma=use_vol_sma)
@@ -242,7 +319,7 @@ def main():
 
                 key = f"{sym}|{tf}|{info['bar_time']}"
                 if info["signal"]:
-                    if state.get(sym) == key:
+                    if state.get(f"{sym}|{tf}") == key:
                         print(f"{sym:10s} {tf}: сигнал уже отправлен")
                         continue
                     msg = make_message(sym, tf, info)
@@ -250,7 +327,7 @@ def main():
                     if args.dry_run:
                         fired += 1
                     elif send_telegram(token, chat_id, msg):
-                        state[sym] = key
+                        state[f"{sym}|{tf}"] = key
                         fired += 1
                         print("-> отправлено в Telegram")
                     else:
@@ -272,7 +349,8 @@ def main():
     if not args.dry_run:
         json.dump(state, open(STATE, "w"))
     print("-" * 55)
-    print(f"таймфреймов: {len(tfs)} | проверок: {checked} | сигналов: {fired} | ошибок: {len(errors)}")
+    print(f"монет: {len(symbols)} | таймфреймов: {len(tfs)} | проверок: {checked}"
+          f" | сигналов: {fired} | ошибок: {len(errors)}")
     for e in errors:
         print("  !", e)
 
