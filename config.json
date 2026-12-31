@@ -1,5 +1,14 @@
-===== 1H =====   BTC-USD
-===== 15M =====  ETH-USD
-===== 4H =====   ETH-USD, SOL-USD
-===== 1D =====   XRP-USD
-монет: 4 | таймфреймов: 4 | проверок: 6 | сигналов: 0 | ошибок: 0
+{
+  "source": "auto",
+  "rsi_level": 40,
+  "use_vol_sma": false,
+  "timeframes": ["1h", "4h"],
+  "coins": [
+    {"symbol": "BTC-USD",  "timeframes": ["1h", "4h"]},
+    {"symbol": "ETH-USD",  "timeframes": ["15m", "1h"]},
+    {"symbol": "SOL-USD",  "timeframes": ["4h"]},
+    "XRP-USD",
+    "ADA-USD:1d",
+    {"symbol": "DOGE-USD", "timeframes": ["30m", "1h", "4h"]}
+  ]
+}
