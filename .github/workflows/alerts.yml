@@ -3,7 +3,12 @@ name: TP70 alerts
 on:
   schedule:
     - cron: "*/15 * * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      test_message:
+        description: "Отправить тестовое сообщение в Telegram"
+        type: boolean
+        default: false
 
 jobs:
   check:
@@ -18,4 +23,9 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python tp70_bot.py
+        run: |
+          if [ "${{ inputs.test_message }}" = "true" ]; then
+            python tp70_bot.py --send-test
+          else
+            python tp70_bot.py
+          fi
