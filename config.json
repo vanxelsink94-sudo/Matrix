@@ -1,7 +1,7 @@
 {
   "source": "auto",
   "timeframes": ["1h", "4h"],
-  "coins": ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "ADA-USD", "DOGE-USD"],
+  "coins": ["BTC-USD", "ETH-USD", "SOL-USD", "GRT-USD", "DOGS-USD", "SAND-USD", "TWT-USD", "CRV-USD", "1INCH-USD", "ZK-USD", "LDO-USD", "STRK-USD", "MEME-USD", "HBAR-USD", "DOGE-USD"],
   "rsi_level": 40,
   "use_vol_sma": false
 }
