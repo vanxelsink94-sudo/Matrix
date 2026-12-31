@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
 Trend Pullback 70 + Volume — бот уведомлений в Telegram.
-Поддерживает несколько инструментов и таймфреймов (15m / 30m / 1h / 4h / 1d).
+Поддерживает несколько инструментов, и у каждой монеты — свой таймфрейм
+(5m / 15m / 30m / 1h / 4h / 1d). Бары 5m/15m просматриваются окном (--scan),
+чтобы сигналы не терялись между часовыми запусками GitHub.
 
 Логика 1:1 с индикатором Pine:
   тренд: close > EMA200 и EMA200 > EMA200[slope_bars]
@@ -12,6 +14,9 @@ Trend Pullback 70 + Volume — бот уведомлений в Telegram.
 Источники данных:
   kraken — крипта (нативные 4H-свечи, без задержек): BTC-USD, ETH-USD, SOL-USD ...
   yahoo  — акции, фьючерсы, форекс, крипта: AAPL, ES=F, EURUSD=X, BTC-USD ...
+  binance— USDT-пары без дефиса: GRTUSDT, DOGEUSDT, 1INCHUSDT (через data-api.binance.vision)
+
+Таймфреймы: 5m, 15m, 30m, 1h, 4h, 1d.
 
 Запуск:
   python3 tp70_bot.py --dry-run                 # проверка без отправки
@@ -40,9 +45,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
 CONFIG = os.path.join(HERE, "config.json")
 
-KRAKEN_IV = {"15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
-YAHOO_IV = {"15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}
-TF_HOURS = {"15m": 0.25, "30m": 0.5, "1h": 1, "4h": 4, "1d": 24}
+KRAKEN_IV = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
+YAHOO_IV = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}
+TF_HOURS = {"5m": 5 / 60, "15m": 0.25, "30m": 0.5, "1h": 1, "4h": 4, "1d": 24}
+
+# USDT-пары (GRTUSDT, DOGEUSDT ...) — берём у Binance.
+# api.binance.com отдаёт 451 с серверов GitHub (США), поэтому:
+#   1) data-api.binance.vision — публичные данные Binance, доступны из США
+#   2) api.mexc.com — резерв, если первый недоступен
+BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.mexc.com"]
+BINANCE_IV = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "4h": "4h", "1d": "1d"}
+MEXC_IV = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "4h", "1d": "1d"}
 
 KRAKEN_ALIAS = {"BTC": "XBT", "DOGE": "XDG"}
 DEFAULT_COINS = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "ADA-USD", "DOGE-USD"]
@@ -94,11 +107,61 @@ def fetch_yahoo(symbol, tf):
     return df
 
 
+def is_usdt_pair(symbol):
+    """GRTUSDT / 1INCHUSDT — без дефиса, заканчивается на USDT."""
+    s = symbol.upper().replace("/", "").replace("-", "")
+    return s.endswith("USDT") and s.isalnum()
+
+
+def fetch_binance(symbol, tf):
+    """Свечи Binance (или MEXC как резерв). Возвращает (df, имя_источника)."""
+    sym = symbol.upper().replace("/", "").replace("-", "")
+    last_err = None
+    for host in BINANCE_HOSTS:
+        interval = (MEXC_IV if "mexc" in host else BINANCE_IV)[tf]
+        url = f"{host}/api/v3/klines?symbol={sym}&interval={interval}&limit=1000"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                rows = json.loads(r.read())
+            if not rows:
+                raise RuntimeError("пустой ответ")
+            df = pd.DataFrame(rows)
+            df = pd.DataFrame({
+                "ts": pd.to_numeric(df[0]),
+                "open": pd.to_numeric(df[1], errors="coerce"),
+                "high": pd.to_numeric(df[2], errors="coerce"),
+                "low": pd.to_numeric(df[3], errors="coerce"),
+                "close": pd.to_numeric(df[4], errors="coerce"),
+                "volume": pd.to_numeric(df[5], errors="coerce"),
+            })
+            df["dt"] = pd.to_datetime(df["ts"], unit="ms", utc=True)
+            df = df.dropna(subset=["close"]).set_index("dt").sort_index()
+            name = "binance" if "binance" in host else "mexc"
+            return df[["open", "high", "low", "close", "volume"]], name
+        except Exception as e:
+            last_err = e
+            continue
+    raise RuntimeError(f"{sym}: нет данных ни с Binance, ни с MEXC ({last_err!r})")
+
+
 def fetch(symbol, tf, source="auto"):
-    src = source
+    sym = symbol.upper()
     if source == "auto":
-        src = "kraken" if symbol.upper().endswith("-USD") else "yahoo"
-    df = fetch_kraken(symbol, tf) if src == "kraken" else fetch_yahoo(symbol, tf)
+        if is_usdt_pair(sym):
+            src = "binance"          # GRTUSDT, DOGEUSDT ... -> Binance/MEXC
+        elif sym.endswith("-USD"):
+            src = "kraken"           # BTC-USD ... -> Kraken
+        else:
+            src = "yahoo"            # AAPL, ES=F, EURUSD=X -> Yahoo
+    else:
+        src = source
+    if src in ("binance", "mexc"):
+        df, src = fetch_binance(symbol, tf)
+    elif src == "kraken":
+        df = fetch_kraken(symbol, tf)
+    else:
+        df = fetch_yahoo(symbol, tf)
     # отбрасываем незакрытую свечу
     now = pd.Timestamp.now(tz="UTC")
     df = df[df.index + pd.Timedelta(hours=TF_HOURS[tf]) <= now]
@@ -127,16 +190,18 @@ def atr(df, n=14):
     return rma(tr.fillna(df["high"] - df["low"]), n)
 
 
-def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False, vol_len=20):
-    if len(df) < max(trend_len, slope_bars) + 10:
-        return None
+def prepare(df, trend_len=200, vol_len=20):
+    """Считает EMA/RSI/ATR/SMA объёма один раз для всего окна баров."""
     d = df.copy()
     d["ema"] = ema(d["close"], trend_len)
     d["rsi"] = rsi(d["close"], 14)
     d["atr"] = atr(d, 14)
     d["vsma"] = d["volume"].rolling(vol_len).mean()
+    return d
 
-    i = len(d) - 1
+
+def eval_bar(d, i, slope_bars=5, rsi_level=40.0, use_vol_sma=False):
+    """Проверяет условия входа на баре i (по уже подготовленному d)."""
     c, e, a = d["close"].iloc[i], d["ema"].iloc[i], d["atr"].iloc[i]
     trend = c > e and e > d["ema"].iloc[i - slope_bars]
     cross = d["rsi"].iloc[i] > rsi_level and d["rsi"].iloc[i - 1] <= rsi_level
@@ -148,11 +213,40 @@ def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False, vo
     info = dict(bar_time=d.index[i], close=float(c), rsi=float(d["rsi"].iloc[i]),
                 atr=float(a) if not np.isnan(a) else None,
                 vol_ratio=float(v / vs) if vs and not np.isnan(vs) and vs > 0 else None,
-                trend=bool(trend), cross=bool(cross), vol_ok=bool(vol_ok))
+                trend=bool(trend), cross=bool(cross), vol_ok=bool(vol_ok),
+                rsi_level=float(rsi_level))
     info["signal"] = bool(trend and cross and vol_ok and a and a > 0)
     if info["signal"]:
         info["entry"], info["sl"], info["tp"] = float(c), float(c - 2 * a), float(c + a)
     return info
+
+
+def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False,
+          vol_len=20, idx=None):
+    """Проверка последнего закрытого бара (idx=None) или конкретного бара idx."""
+    if len(df) < max(trend_len, slope_bars) + 10:
+        return None
+    d = prepare(df, trend_len, vol_len)
+    i = len(d) - 1 if idx is None else idx
+    if i < max(slope_bars, 1):
+        return None
+    return eval_bar(d, i, slope_bars=slope_bars, rsi_level=rsi_level, use_vol_sma=use_vol_sma)
+
+
+def scan_bars(tf, scan):
+    """Сколько последних баров просматривать.
+
+    GitHub запускает проверку примерно раз в час, поэтому бары 5m/15m/30m
+    между прогонами копятся: их надо просматривать пачкой, иначе сигналы
+    теряются. "auto" -> окно в один час.
+    """
+    if scan is None or str(scan).lower() == "auto":
+        minutes = TF_HOURS[tf] * 60
+        return max(1, int(round(60 / minutes)))
+    try:
+        return max(1, int(scan))
+    except Exception:
+        return 1
 
 
 def fmt(x):
@@ -169,7 +263,7 @@ def make_message(sym, tf, info):
         "Вход: " + fmt(info["entry"]),
         "SL: " + fmt(info["sl"]) + "  (-2 ATR)",
         "TP: " + fmt(info["tp"]) + "  (+1 ATR)",
-        "RSI: " + f"{info['rsi']:.1f}" + "  (пересёк 40 снизу вверх)",
+        "RSI: " + f"{info['rsi']:.1f}" + f"  (пересёк {info.get('rsi_level', 40):g} снизу вверх)",
         "ATR: " + fmt(info["atr"]),
         "Свеча: " + pd.Timestamp(info["bar_time"]).strftime("%d.%m %H:%M") + " UTC",
     ] + (["Объём: x" + f"{info['vol_ratio']:.2f}" + " от средней"] if info["vol_ratio"] else []))
@@ -249,11 +343,13 @@ def main():
     ap.add_argument("--config", default=CONFIG)
     ap.add_argument("--symbols", default=None, help="через запятую, перебивает config")
     ap.add_argument("--tf", default=None, help="таймфреймы по умолчанию: 15m,30m,1h,4h,1d (у монеты в config.json может быть свой)")
-    ap.add_argument("--source", default=None, choices=["auto", "kraken", "yahoo"])
+    ap.add_argument("--source", default=None, choices=["auto", "binance", "kraken", "yahoo"])
     ap.add_argument("--rsi-level", type=float, default=None)
     ap.add_argument("--vol-sma", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--history", type=int, default=0)
+    ap.add_argument("--scan", default="auto",
+                    help="сколько последних баров проверять: auto (час назад) или число")
     ap.add_argument("--send-test", action="store_true",
                     help="отправить тестовое сообщение в Telegram и выйти")
     args = ap.parse_args()
@@ -317,8 +413,20 @@ def main():
                         print(f"  {sym:10s} сигналов за {args.history} баров нет")
                     continue
 
-                key = f"{sym}|{tf}|{info['bar_time']}"
-                if info["signal"]:
+                # сигналы ищем не только в последнем баре, а в окне
+                # (для 5m/15m GitHub успевает "проспать" часть баров)
+                k = scan_bars(tf, args.scan)
+                prep = prepare(df)
+                hits = [eval_bar(prep, j, rsi_level=rsi_level, use_vol_sma=use_vol_sma)
+                        for j in range(max(6, len(prep) - k), len(prep))]
+                hits = [h for h in hits if h["signal"]]
+                last_hit = hits[-1] if hits else None
+
+                if last_hit:
+                    if len(hits) > 1:
+                        print(f"{sym:10s} {tf}: сигналов в окне: {len(hits)} — отправляю последний")
+                    key = f"{sym}|{tf}|{last_hit['bar_time']}"
+                    info = last_hit
                     if state.get(f"{sym}|{tf}") == key:
                         print(f"{sym:10s} {tf}: сигнал уже отправлен")
                         continue
@@ -337,7 +445,7 @@ def main():
                     if not info["trend"]:
                         why.append("нет тренда")
                     if not info["cross"]:
-                        why.append("RSI не пересёк 40")
+                        why.append(f"RSI не пересёк {rsi_level:g}")
                     if not info["vol_ok"]:
                         why.append("объём не растёт")
                     print(f"{sym:10s} нет сигнала ({', '.join(why)})  "
