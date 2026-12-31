@@ -4,11 +4,19 @@
   "use_vol_sma": false,
   "timeframes": ["1h", "4h"],
   "coins": [
-    {"symbol": "BTC-USD",  "timeframes": ["1h", "4h"]},
-    {"symbol": "ETH-USD",  "timeframes": ["15m", "1h"]},
-    {"symbol": "SOL-USD",  "timeframes": ["4h"]},
-    "XRP-USD",
-    "ADA-USD:1d",
-    {"symbol": "DOGE-USD", "timeframes": ["30m", "1h", "4h"]}
+    {"symbol": "GRTUSDT",   "timeframes": ["4h"]},
+    {"symbol": "DOGEUSDT",  "timeframes": ["15m"]},
+    {"symbol": "HBARUSDT",  "timeframes": ["4h"]},
+    {"symbol": "DOGSUSDT",  "timeframes": ["4h"]},
+    {"symbol": "MEMEUSDT",  "timeframes": ["15m"]},
+    {"symbol": "STRKUSDT",  "timeframes": ["5m"]},
+    {"symbol": "LDOUSDT",   "timeframes": ["1h"]},
+    {"symbol": "ZKUSDT",    "timeframes": ["15m"]},
+    {"symbol": "1INCHUSDT", "timeframes": ["4h"]},
+    {"symbol": "CRVUSDT",   "timeframes": ["4h"]},
+    {"symbol": "TWTUSDT",   "timeframes": ["4h"]},
+    {"symbol": "SANDUSDT",  "timeframes": ["15m"]},
+    {"symbol": "BTCUSDT",   "timeframes": ["4h"]},
+    {"symbol": "SOLUSDT",   "timeframes": ["4h"]}
   ]
 }
