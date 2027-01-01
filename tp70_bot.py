@@ -11,7 +11,10 @@ Trend Pullback 70 + Volume — бот уведомлений в Telegram.
      TP или SL, шлёт отдельное сообщение с РЕЗУЛЬТАТОМ сделки:
        ✅ ПЛЮС +X.XX%  или  ❌ МИНУС -Y.YY% (чисто после комиссии);
   4) перед отправкой отсекаются устаревшие сигналы (цена уже прошла TP/SL);
-  5) комиссия задаётся в config.json: "fee_pct": 0.1  (0.1% на сторону = 0.2% туда-обратно).
+  5) комиссия задаётся в config.json: "fee_pct": 0.1  (0.1% на сторону = 0.2% туда-обратно);
+  6) размер позиции и банк: "bank": 1000, "trade_size": 100 — в сообщениях
+     прибыль/убыток в долларах с позиции, а также текущий баланс банка
+     (ведётся в state.json и обновляется по итогам каждой закрытой сделки).
 
 Логика индикаторов 1:1 с оригиналом:
   тренд: close > EMA200 и EMA200 > EMA200[slope_bars]
@@ -217,7 +220,8 @@ def is_stale(d, info):
         return "цена уже ниже SL"
     return None
 
-def resolve_open_trades(d, state, fee_pct, sym, tf, dry_run, token, chat_id):
+def resolve_open_trades(d, state, fee_pct, sym, tf, dry_run, token, chat_id,
+                        trade_size=100.0):
     """Проверяем открытые сделки по этой монете/таймфрейму и шлём результат."""
     opens = state.get("open", {})
     for key in list(opens.keys()):
@@ -247,13 +251,16 @@ def resolve_open_trades(d, state, fee_pct, sym, tf, dry_run, token, chat_id):
             continue
 
         pnl = net_pct(entry, exit_p, fee_pct)
+        pnl_usd = trade_size * pnl / 100.0
+        state["bank"] = float(state.get("bank", 1000.0)) + pnl_usd
         local_sig = bar_time.tz_convert(LOCAL_TZ)
         local_out = pd.Timestamp(when).tz_convert(LOCAL_TZ)
         emoji = "✅ ПЛЮС" if pnl > 0 else ("❌ МИНУС" if pnl < 0 else "➖ НОЛЬ")
         msg = "\n".join([
-            f"{emoji} {pnl:+.2f}%  |  {sym} {tf.upper()}",
+            f"{emoji} {pnl:+.2f}% ({pnl_usd:+.2f}$ с позиции {trade_size:.0f}$)  |  {sym} {tf.upper()}",
             f"Вход: {fmt(entry)}  →  Выход: {fmt(exit_p)} ({reason})",
             f"Комиссия: {fee_pct:.2f}% × 2 = {2*fee_pct:.2f}% уже учтена",
+            f"Банк: {state['bank']:.2f}$",
             f"Свеча сигнала: {local_sig:%d.%m %H:%M} (Киев)  →  закрытие: {local_out:%d.%m %H:%M} (Киев)",
         ])
         print("=" * 55); print(msg)
@@ -269,15 +276,19 @@ def fmt(x):
     dec = 6 if ax < 0.01 else 4 if ax < 1 else 2 if ax < 1000 else 0
     return f"{x:,.{dec}f}"
 
-def make_message(sym, tf, info, fee_pct):
+def make_message(sym, tf, info, fee_pct, trade_size=100.0, bank=1000.0):
     local = pd.Timestamp(info["bar_time"]).tz_convert(LOCAL_TZ)
     tp_pnl = net_pct(info["entry"], info["tp"], fee_pct)
     sl_pnl = net_pct(info["entry"], info["sl"], fee_pct)
+    tp_usd = trade_size * tp_pnl / 100.0
+    sl_usd = trade_size * sl_pnl / 100.0
+    share = trade_size / bank * 100 if bank else 0
     return "\n".join([
         f"PULLBACK BUY {sym} {tf.upper()}",
+        f"Позиция: {trade_size:.0f}$ ({share:.0f}% от банка {bank:.0f}$)",
         f"Вход: {fmt(info['entry'])}",
-        f"TP: {fmt(info['tp'])}  (+1 ATR)  →  ✅ ПЛЮС {tp_pnl:+.2f}%",
-        f"SL: {fmt(info['sl'])}  (-2 ATR)  →  ❌ МИНУС {sl_pnl:+.2f}%",
+        f"TP: {fmt(info['tp'])}  (+1 ATR)  →  ✅ ПЛЮС {tp_pnl:+.2f}% ({tp_usd:+.2f}$)",
+        f"SL: {fmt(info['sl'])}  (-2 ATR)  →  ❌ МИНУС {sl_pnl:+.2f}% ({sl_usd:+.2f}$)",
         f"Комиссия биржи: {fee_pct:.2f}% × 2 = {2*fee_pct:.2f}% уже вычтена",
         f"RSI: {info['rsi']:.1f}  (пересёк {info.get('rsi_level', 40):g} снизу вверх)",
         f"ATR: {fmt(info['atr'])}",
@@ -352,6 +363,8 @@ def main():
     ap.add_argument("--source", default=None, choices=["auto", "binance", "kraken", "yahoo"])
     ap.add_argument("--rsi-level", type=float, default=None)
     ap.add_argument("--fee-pct", type=float, default=None, help="комиссия на одну сторону, % (по умолчанию 0.1)")
+    ap.add_argument("--bank", type=float, default=None, help="размер банка, $ (по умолчанию 1000)")
+    ap.add_argument("--trade-size", type=float, default=None, help="размер позиции на сделку, $ (по умолчанию 100)")
     ap.add_argument("--vol-sma", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--history", type=int, default=0)
@@ -365,6 +378,8 @@ def main():
     source = args.source or cfg.get("source", "auto")
     rsi_level = args.rsi_level if args.rsi_level is not None else float(cfg.get("rsi_level", 40))
     fee_pct = args.fee_pct if args.fee_pct is not None else float(cfg.get("fee_pct", 0.1))
+    bank = args.bank if args.bank is not None else float(cfg.get("bank", 1000))
+    trade_size = args.trade_size if args.trade_size is not None else float(cfg.get("trade_size", 100))
     use_vol_sma = args.vol_sma or bool(cfg.get("use_vol_sma", False))
 
     token = os.environ.get("TELEGRAM_TOKEN", "")
@@ -396,6 +411,8 @@ def main():
         state = {}
     if not isinstance(state.get("open"), dict):
         state["open"] = {}
+    if not isinstance(state.get("bank"), (int, float)):
+        state["bank"] = bank
 
     fired = checked = 0
     errors = []
@@ -412,7 +429,8 @@ def main():
                 checked += 1
 
                 # 1) сначала закрываем уже открытые сделки и шлём результат
-                resolve_open_trades(df, state, fee_pct, sym, tf, args.dry_run, token, chat_id)
+                resolve_open_trades(df, state, fee_pct, sym, tf, args.dry_run, token, chat_id,
+                                    trade_size=trade_size)
 
                 if args.history:
                     d = df.copy()
@@ -453,7 +471,7 @@ def main():
                         state[f"{sym}|{tf}"] = key
                         continue
 
-                    msg = make_message(sym, tf, info, fee_pct)
+                    msg = make_message(sym, tf, info, fee_pct, trade_size=trade_size, bank=bank)
                     print("=" * 55); print(msg)
                     if args.dry_run:
                         fired += 1
