@@ -1,6 +1,7 @@
 {
   "source": "auto",
   "rsi_level": 40,
+  "fee_pct": 0.1,
   "use_vol_sma": false,
   "timeframes": ["1h", "4h"],
   "coins": [
