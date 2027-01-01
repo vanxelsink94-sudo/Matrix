@@ -500,7 +500,8 @@ def main():
                 print(f"{sym:10s} ошибка: {e!r}")
 
     if not args.dry_run:
-        json.dump(state, open(STATE, "w"), encoding="utf-8")
+        with open(STATE, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=1)
     print("-" * 55)
     print(f"монет: {len(symbols)} | таймфреймов: {len(tfs)} | проверок: {checked}"
           f" | сигналов: {fired} | ошибок: {len(errors)}")
