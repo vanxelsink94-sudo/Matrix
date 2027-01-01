@@ -2,6 +2,8 @@
   "source": "auto",
   "rsi_level": 40,
   "fee_pct": 0.1,
+  "bank": 1000,
+  "trade_size": 100,
   "use_vol_sma": false,
   "timeframes": ["1h", "4h"],
   "coins": [
