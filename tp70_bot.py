@@ -3,7 +3,7 @@
 Trend Pullback 70 + Volume — бот уведомлений в Telegram.
 Поддерживает несколько инструментов, и у каждой монеты — свой таймфрейм
 (5m / 15m / 30m / 1h / 4h / 1d). Бары 5m/15m просматриваются окном (--scan),
-чтобы сигналы не терялись между часовыми запусками GitHub.
+чтобы сигналы не терялись между запусками GitHub.
 
 Логика 1:1 с индикатором Pine:
   тренд: close > EMA200 и EMA200 > EMA200[slope_bars]
@@ -12,9 +12,9 @@ Trend Pullback 70 + Volume — бот уведомлений в Telegram.
   SL = close - 2*ATR, TP = close + 1*ATR
 
 Источники данных:
-  kraken — крипта (нативные 4H-свечи, без задержек): BTC-USD, ETH-USD, SOL-USD ...
-  yahoo  — акции, фьючерсы, форекс, крипта: AAPL, ES=F, EURUSD=X, BTC-USD ...
-  binance— USDT-пары без дефиса: GRTUSDT, DOGEUSDT, 1INCHUSDT (через data-api.binance.vision)
+  kraken  — крипта (нативные 4H-свечи, без задержек): BTC-USD, ETH-USD, SOL-USD ...
+  yahoo   — акции, фьючерсы, форекс, крипта: AAPL, ES=F, EURUSD=X, BTC-USD ...
+  binance — USDT-пары без дефиса: GRTUSDT, DOGEUSDT, 1INCHUSDT (через data-api.binance.vision)
 
 Таймфреймы: 5m, 15m, 30m, 1h, 4h, 1d.
 
@@ -36,20 +36,29 @@ Trend Pullback 70 + Volume — бот уведомлений в Telegram.
       "XRP-USD:15m,1h"                            // короткая запись
     ]
   }
+
+ИСПРАВЛЕНИЯ в этой версии:
+  1) время свечи в сообщении выводится в Europe/Kiev (совпадает с TradingView),
+     а не в UTC;
+  2) перед отправкой проверяется, не прошёл ли уже TP/SL от сигнальной свечи —
+     устаревшие сигналы не отправляются;
+  3) в .github/workflows/alerts.yml частота поднята до "*/1 * * * *".
 """
 import argparse, json, os, sys, urllib.request, urllib.parse
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
 CONFIG = os.path.join(HERE, "config.json")
+LOCAL_TZ = ZoneInfo("Europe/Kiev")
 
 KRAKEN_IV = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
 YAHOO_IV = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "4h": "60m", "1d": "1d"}
 TF_HOURS = {"5m": 5 / 60, "15m": 0.25, "30m": 0.5, "1h": 1, "4h": 4, "1d": 24}
 
-# USDT-пары (GRTUSDT, DOGEUSDT ...) — берём у Binance.
+# USDT-пары (GRTUSDT, 1INCHUSDT ...) — берём у Binance.
 # api.binance.com отдаёт 451 с серверов GitHub (США), поэтому:
 #   1) data-api.binance.vision — публичные данные Binance, доступны из США
 #   2) api.mexc.com — резерв, если первый недоступен
@@ -221,6 +230,28 @@ def eval_bar(d, i, slope_bars=5, rsi_level=40.0, use_vol_sma=False):
     return info
 
 
+def is_stale(d, info):
+    """Проверка «цена уже прошла TP или SL» с момента сигнальной свечи.
+
+    Возвращает True, если после сигнальной свечи был пробит TP или SL,
+    либо текущая цена уже вышла за эти уровни — такой сигнал отправлять поздно.
+    """
+    tp = info["entry"] + info["atr"]
+    sl = info["entry"] - 2 * info["atr"]
+    future = d[d.index > info["bar_time"]]
+    if len(future):
+        if future["high"].max() >= tp:
+            return "TP уже пробит"
+        if future["low"].min() <= sl:
+            return "SL уже пробит"
+    live = float(d["close"].iloc[-1])
+    if live >= tp:
+        return "цена уже выше TP"
+    if live <= sl:
+        return "цена уже ниже SL"
+    return None
+
+
 def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False,
           vol_len=20, idx=None):
     """Проверка последнего закрытого бара (idx=None) или конкретного бара idx."""
@@ -236,9 +267,8 @@ def check(df, trend_len=200, slope_bars=5, rsi_level=40.0, use_vol_sma=False,
 def scan_bars(tf, scan):
     """Сколько последних баров просматривать.
 
-    GitHub запускает проверку примерно раз в час, поэтому бары 5m/15m/30m
-    между прогонами копятся: их надо просматривать пачкой, иначе сигналы
-    теряются. "auto" -> окно в один час.
+    GitHub при каждом запуске (cron */1) проверяет окно в один час,
+    чтобы не терять сигналы при задержке воркера. "auto" -> окно в один час.
     """
     if scan is None or str(scan).lower() == "auto":
         minutes = TF_HOURS[tf] * 60
@@ -258,6 +288,7 @@ def fmt(x):
 
 
 def make_message(sym, tf, info):
+    local = pd.Timestamp(info["bar_time"]).tz_convert(LOCAL_TZ)
     return "\n".join([
         f"PULLBACK BUY {sym} {tf.upper()}",
         "Вход: " + fmt(info["entry"]),
@@ -265,12 +296,12 @@ def make_message(sym, tf, info):
         "TP: " + fmt(info["tp"]) + "  (+1 ATR)",
         "RSI: " + f"{info['rsi']:.1f}" + f"  (пересёк {info.get('rsi_level', 40):g} снизу вверх)",
         "ATR: " + fmt(info["atr"]),
-        "Свеча: " + pd.Timestamp(info["bar_time"]).strftime("%d.%m %H:%M") + " UTC",
+        "Свеча: " + local.strftime("%d.%m %H:%M") + " (Киев)",
     ] + (["Объём: x" + f"{info['vol_ratio']:.2f}" + " от средней"] if info["vol_ratio"] else []))
 
 
 def send_telegram(token, chat_id, text):
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    url = "https://api.telegram.org/bot" + token + "/sendMessage"
     data = urllib.parse.urlencode({"chat_id": chat_id, "text": text,
                                    "disable_web_page_preview": "true"}).encode()
     with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=20) as r:
@@ -290,8 +321,8 @@ def build_plan(cfg, args):
     """Возвращает (plan, order): plan = [(tf, [symbols]), ...], order = список монет.
 
     Понимает три формата coins:
-      "BTC-USD"                              — монета с общими timeframes
-      "XRP-USD:15m,1h"                       — короткая запись
+      "BTC-USD"                                 — монета с общими timeframes
+      "XRP-USD:15m,1h"                          — короткая запись
       {"symbol": "ETH-USD", "timeframes": ["15m"]}
     """
     default_tfs = [t.strip().lower() for t in
@@ -414,7 +445,7 @@ def main():
                     continue
 
                 # сигналы ищем не только в последнем баре, а в окне
-                # (для 5m/15m GitHub успевает "проспать" часть баров)
+                # (при задержке GitHub 5m/15m бары могут накопиться)
                 k = scan_bars(tf, args.scan)
                 prep = prepare(df)
                 hits = [eval_bar(prep, j, rsi_level=rsi_level, use_vol_sma=use_vol_sma)
@@ -430,6 +461,14 @@ def main():
                     if state.get(f"{sym}|{tf}") == key:
                         print(f"{sym:10s} {tf}: сигнал уже отправлен")
                         continue
+
+                    # НОВОЕ: не шлём сигнал, если цена уже пробежала TP/SL
+                    stale = is_stale(prep, info)
+                    if stale:
+                        print(f"{sym:10s} {tf}: сигнал устарел ({stale}), пропуск")
+                        state[f"{sym}|{tf}"] = key
+                        continue
+
                     msg = make_message(sym, tf, info)
                     print("=" * 55); print(msg)
                     if args.dry_run:
