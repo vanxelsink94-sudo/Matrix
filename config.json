@@ -5,21 +5,280 @@
   "bank": 1000,
   "trade_size": 100,
   "use_vol_sma": false,
-  "timeframes": ["1h", "4h"],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
   "coins": [
-    {"symbol": "GRTUSDT",   "timeframes": ["4h"]},
-    {"symbol": "DOGEUSDT",  "timeframes": ["15m"]},
-    {"symbol": "HBARUSDT",  "timeframes": ["4h"]},
-    {"symbol": "DOGSUSDT",  "timeframes": ["4h"]},
-    {"symbol": "MEMEUSDT",  "timeframes": ["15m"]},
-    {"symbol": "STRKUSDT",  "timeframes": ["5m"]},
-    {"symbol": "LDOUSDT",   "timeframes": ["1h"]},
-    {"symbol": "ZKUSDT",    "timeframes": ["15m"]},
-    {"symbol": "1INCHUSDT", "timeframes": ["4h"]},
-    {"symbol": "CRVUSDT",   "timeframes": ["4h"]},
-    {"symbol": "TWTUSDT",   "timeframes": ["4h"]},
-    {"symbol": "SANDUSDT",  "timeframes": ["15m"]},
-    {"symbol": "BTCUSDT",   "timeframes": ["4h"]},
-    {"symbol": "SOLUSDT",   "timeframes": ["4h"]}
+    {
+      "symbol": "GRTUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "HBARUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "DOGSUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "MEMEUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "STRKUSDT",
+      "timeframes": [
+        "5m"
+      ]
+    },
+    {
+      "symbol": "LDOUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "ZKUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "1INCHUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "CRVUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "TWTUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "SANDUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "BTCUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "SOLUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "MAGMAUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "ZECUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "XRPUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "NEARUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "LINKUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "BNBUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "SUIUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "ARBUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "AAVEUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "TAOUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "ADAUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "ENAUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "DOTUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "DASHUSDT",
+      "timeframes": [
+        "5m"
+      ]
+    },
+    {
+      "symbol": "PEPEUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "APTUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "WLDUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "TRXUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "ZROUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "CAKEUSDT",
+      "timeframes": [
+        "5m"
+      ]
+    },
+    {
+      "symbol": "OPUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "INJUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "MINAUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "FILUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "ETCUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "JUPUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "FETUSDT",
+      "timeframes": [
+        "1h"
+      ]
+    },
+    {
+      "symbol": "WIFUSDT",
+      "timeframes": [
+        "15m"
+      ]
+    },
+    {
+      "symbol": "APEUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    },
+    {
+      "symbol": "ZENUSDT",
+      "timeframes": [
+        "4h"
+      ]
+    }
   ]
 }
